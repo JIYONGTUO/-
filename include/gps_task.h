@@ -24,10 +24,10 @@ typedef struct {
 
 extern gps_position_t g_pos;
 
-int  gps_dev_init(void);
-int  gps_dev_fd(void);
-void gps_dev_close(void);
-int  gps_data_analysys(char *nmea_data, char *disp_buf, int disp_size);
+int  gps_dev_init(void);       /* 打开 GPS 串口 */
+int  gps_dev_fd(void);         /* 取 GPS 串口句柄 */
+void gps_dev_close(void);      /* 关闭 GPS 串口 */
+int  gps_data_analysys(char *nmea_data, char *disp_buf, int disp_size); /* 解析 NMEA 并刷新 g_pos */
 
 /* GPS 采集线程主体（由 main 以 pthread 启动，内部死循环；不再周期打印） */
 void gps_thread(void);

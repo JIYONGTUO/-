@@ -102,6 +102,7 @@ static volatile int g_mode = LED_MODE_STARTUP;
 
 /* ---------------- 底层动作 ---------------- */
 
+/* 点亮/熄灭指定颜色 LED */
 static void led_color(int color, int on)
 {
     int c = color;
@@ -112,6 +113,7 @@ static void led_color(int color, int on)
     ioctl(g_led_fd, on ? LED_ON : LED_OFF, &c);
 }
 
+/* 三色全灭 */
 static void led_all_off(void)
 {
     led_color(RED_LED, 0);
@@ -136,6 +138,7 @@ static long now_ms(void)
  * 若按 10ms 切片递减，100 次累积会造成约 15% 的时序漂移
  * （实测 1.0s 变成 1.15s）。改为对照 deadline，误差不累积。
  */
+/* 可被模式切换打断的毫秒延时 */
 static int sleep_ms_breakable(int ms, int mode)
 {
     long deadline = now_ms() + (long)ms;
@@ -154,6 +157,7 @@ static int sleep_ms_breakable(int ms, int mode)
 
 /* ---------------- 对外接口 ---------------- */
 
+/* 打开 /dev/led 并全灭 */
 int status_led_init(void)
 {
     g_led_fd = open(LED_DEV, O_RDWR);
@@ -166,6 +170,7 @@ int status_led_init(void)
     return 0;
 }
 
+/* 切换状态灯模式 */
 void status_led_set(led_mode_t mode)
 {
     /* led_mode_t 为无符号枚举，只需判上界；下界由枚举定义保证 */
@@ -177,11 +182,13 @@ void status_led_set(led_mode_t mode)
     g_mode = (int)mode;
 }
 
+/* 读取当前状态灯模式 */
 led_mode_t status_led_get(void)
 {
     return (led_mode_t)g_mode;
 }
 
+/* 状态灯线程：按当前模式的时序循环闪灯 */
 void status_led_thread(void)
 {
     int cur = -1;

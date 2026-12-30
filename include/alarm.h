@@ -36,9 +36,9 @@ void alarm_handle_downlink(unsigned short msg_id, unsigned short serial,
                            const unsigned char *body, int body_len);
 
 /* 平台下发/本地配置接口 */
-const char *alarm_get_phone_number(void);
-int alarm_get_temp_upper(void);
-int alarm_get_temp_lower(void);
-int alarm_get_work_state(void);
+const char *alarm_get_phone_number(void);  /* 当前报警电话 */
+int alarm_get_temp_upper(void);            /* 温度上限（0.01℃） */
+int alarm_get_temp_lower(void);            /* 温度下限（0.01℃） */
+int alarm_get_work_state(void);            /* 作业状态 0/1/2 */
 
 #endif /* SAFETY_ALARM_H */

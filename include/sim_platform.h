@@ -11,9 +11,9 @@
  *   - 同时回收终端上行的 0x0200/0x0001/0x0019/0x0002，便于 log on 时查看。
  */
 
-int  sim_platform_start(int port);
-int  sim_platform_send(unsigned short msg_id, const unsigned char *body, int body_len);
-int  sim_platform_connected(void);
-void sim_platform_stop(void);
+int  sim_platform_start(int port);              /* 启动模拟平台服务端 */
+int  sim_platform_send(unsigned short msg_id, const unsigned char *body, int body_len); /* 下发一帧 */
+int  sim_platform_connected(void);              /* 终端是否已接入 */
+void sim_platform_stop(void);                   /* 停止模拟平台 */
 
 #endif /* SAFETY_SIM_PLATFORM_H */

@@ -21,6 +21,7 @@
 #include <sys/socket.h>
 #include <sys/select.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <pthread.h>
@@ -33,8 +34,11 @@
 #define QUECTEL_CM       "/app/quectel-CM"
 #define CONNECT_TIMEOUT  8
 #define RECV_BUF_SIZE    2048
+/* 超过该秒数没收到平台任何数据（含 0x8001 应答）即判定 TCP 链路已失效 */
+#define RX_TIMEOUT_SEC   90
 
 static int g_sock = -1;
+static time_t g_last_rx = 0;       /* 最近一次收到平台数据的时刻 */
 static int g_manual_dial = 0;      /* 1 = 外部会话前台运行 quectel-CM */
 static int g_local_sim = 0;        /* 1 = 本机回环内置模拟平台，跳过 4G 网卡检查 */
 static int g_port = 15343;
@@ -184,6 +188,7 @@ static void launch_quectel_daemon(void)
     _exit(127);
 }
 
+/* 确保 4G 已拨号获取 IP，必要时启动 quectel-CM */
 static int start_quectel(void)
 {
     char ip[32] = {0};
@@ -249,11 +254,24 @@ static int connect_timeout(const char *ip, int port, int sec)
     if (ret != 0) { close(fd); return -1; }
     {
         int on = 1;
+        int idle = 10, intvl = 5, cnt = 3;
         setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on));
+        /* 默认 keepalive 要 2 小时才探测，4G NAT 断链后无法及时感知；
+           这里改成 10s 空闲 + 5s 间隔 ×3 次，约 25s 发现对端失联 */
+        setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
+        setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof(intvl));
+        setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof(cnt));
+#ifdef TCP_USER_TIMEOUT
+        {
+            unsigned int uto = 30000;   /* 发送数据 30s 无确认即判定超时 */
+            setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &uto, sizeof(uto));
+        }
+#endif
     }
     return fd;
 }
 
+/* 关闭平台连接并置网络状态为离线 */
 static void net_close(void)
 {
     pthread_mutex_lock(&g_send_lock);
@@ -261,6 +279,7 @@ static void net_close(void)
         close(g_sock);
         g_sock = -1;
     }
+    g_last_rx = 0;
     pthread_mutex_unlock(&g_send_lock);
     sensors_set_net(0);
 }
@@ -277,6 +296,7 @@ static void net_modem_info(void)
         printf("[NET] %s", resp);
 }
 
+/* 设置平台地址与端口 */
 void net_set_server(const char *ip, int port)
 {
     g_port = port;
@@ -294,6 +314,7 @@ int net_gps_enable(void)
     return at_query("AT+QGPS=1\r", resp, sizeof(resp));
 }
 
+/* 连接平台：必要时拨号、TCP 连接、置在线 */
 int net_init(int port, const char *ip)
 {
     net_close();
@@ -314,6 +335,7 @@ int net_init(int port, const char *ip)
         return -1;
     }
     notify_log("[NET] connected to platform %s:%d", g_ip, g_port);
+    g_last_rx = time(NULL);
     sensors_set_net(1);
     if (!g_local_sim && !g_modem_info_done) {
         g_modem_info_done = 1;
@@ -322,6 +344,7 @@ int net_init(int port, const char *ip)
     return 0;
 }
 
+/* 线程安全地发送数据到平台，失败断开并返回 -1 */
 int net_send_data(const unsigned char *data, int dlen)
 {
     int n;
@@ -355,6 +378,16 @@ int net_is_online(void)
     return (g_sock >= 0);
 }
 
+/* 距离上次收到平台数据已过去多少秒；未连接/未收到过返回 -1 */
+int net_last_rx_age(void)
+{
+    int sock = g_sock;
+    time_t t = g_last_rx;
+    if (sock < 0 || t <= 0)
+        return -1;
+    return (int)(time(NULL) - t);
+}
+
 /* 逐行打印 AT 回显（去掉 CR），仅 log on 时输出，便于在串口核实拨号结果 */
 static void print_at_resp(const char *tag, const char *resp)
 {
@@ -378,6 +411,7 @@ static void print_at_resp(const char *tag, const char *resp)
     fflush(stdout);
 }
 
+/* ATD 拨打报警电话 */
 int dial_alarm_phone(const char *number)
 {
     char cmd[64], resp[256];
@@ -395,6 +429,7 @@ int dial_alarm_phone(const char *number)
     return ret;
 }
 
+/* ATH 挂断报警电话 */
 int hangup_phone(void)
 {
     char resp[256];
@@ -404,18 +439,67 @@ int hangup_phone(void)
     return ret;
 }
 
+/* 注册平台下行帧回调 */
 void net_set_downlink_callback(net_downlink_cb_t cb)
 {
     g_cb = cb;
 }
 
+/* 调试用：打印一帧原始十六进制，定位平台下行帧格式/校验问题 */
+static void dump_frame_hex(const char *tag, const unsigned char *buf, int len)
+{
+    char line[256];
+    int i, pos = 0;
+
+    pos += snprintf(line + pos, sizeof(line) - pos, "%s len=%d:", tag, len);
+    for (i = 0; i < len && i < 64 && pos < (int)sizeof(line) - 4; i++)
+        pos += snprintf(line + pos, sizeof(line) - pos, " %02X", buf[i]);
+    notify_log("%s", line);
+}
+
+/* 以 buf[0] 为起始 7E，依次尝试每个后续 7E 作为帧尾解析。
+ * 1) 先按标准帧解析（22B头 + body + XOR校验 + 7E，支持 7D 转义）；
+ * 2) 失败则按平台实测“无校验命令帧”解析（7E + 22B头 + body + 7E）。
+ * 平台下行帧可能把校验字节 0x7E 原样发出而未转义，此时首个 7E 只是数据
+ * 字节而非帧尾，因此需向后继续尝试。
+ * 解析成功返回帧尾下标 end；失败返回 -1。*need_more=1 表示尚待后续字节。 */
+static int find_frame_end(const unsigned char *buf, int len,
+                          unsigned short *msg_id, unsigned short *serial,
+                          unsigned char *body, int *body_len, int body_cap,
+                          int *need_more)
+{
+    int end, i, cand = 1, tries = 0;
+
+    *need_more = 0;
+    for (;;) {
+        end = -1;
+        for (i = cand; i < len; i++) {
+            if (buf[i] == 0x7E) { end = i; break; }
+        }
+        if (end < 0) {
+            *need_more = 1;
+            return -1;
+        }
+        if (proto_parse_frame(buf, end + 1, msg_id, serial,
+                              body, body_len, body_cap) == 0 ||
+            proto_parse_frame_nock(buf, end + 1, msg_id, serial,
+                                   body, body_len, body_cap) == 0)
+            return end;
+        cand = end + 1;
+        tries++;
+        if (tries >= 8 || cand >= PROTO_MAX_FRAME)
+            return -1;   /* 尝试次数/窗口超限，交由调用方重新同步 */
+    }
+}
+
 /* 把接收缓冲中完整的 7E 帧逐一解析并回调 */
 static void process_rx_buffer(unsigned char *buf, int *plen)
 {
-    int start, end, i;
+    int start, end, i, need_more;
     unsigned short msg_id = 0, serial = 0;
     unsigned char body[512];
     int body_len = 0;
+    static int last_wait_len = -1;
 
     while (*plen > 0) {
         start = -1;
@@ -429,32 +513,51 @@ static void process_rx_buffer(unsigned char *buf, int *plen)
         if (start > 0) {
             memmove(buf, buf + start, (size_t)(*plen - start));
             *plen -= start;
-            start = 0;
         }
-        end = -1;
-        for (i = 1; i < *plen; i++) {
-            if (buf[i] == 0x7E) { end = i; break; }
+        /* 起始处连续两个 7E（上一帧残留帧尾 + 本帧帧头）：跳过多余的一个重新同步 */
+        if (*plen >= 2 && buf[0] == 0x7E && buf[1] == 0x7E) {
+            memmove(buf, buf + 1, (size_t)(*plen - 1));
+            (*plen)--;
+            last_wait_len = -1;
+            continue;
         }
+
+        end = find_frame_end(buf, *plen, &msg_id, &serial,
+                             body, &body_len, (int)sizeof(body), &need_more);
         if (end < 0) {
-            if (*plen > RECV_BUF_SIZE / 2) {
-                memmove(buf, buf + *plen - 1, 1);
-                *plen = 1;
+            if (need_more) {
+                if (g_log_verbose && last_wait_len != *plen) {
+                    last_wait_len = *plen;
+                    dump_frame_hex("[NET] 帧未收全或校验不符，等待后续数据", buf, *plen);
+                }
+                if (*plen > RECV_BUF_SIZE / 2) {
+                    memmove(buf, buf + *plen - 1, 1);
+                    *plen = 1;
+                }
+                return;
             }
-            return;
+            /* 无法解析且无可用帧尾：丢弃起始 7E，前移 1 字节重新同步 */
+            memmove(buf, buf + 1, (size_t)(*plen - 1));
+            (*plen)--;
+            last_wait_len = -1;
+            continue;
         }
-        if (proto_parse_frame(buf, end + 1, &msg_id, &serial,
-                              body, &body_len, (int)sizeof(body)) == 0) {
-            if (g_log_verbose)
-                notify_log("[NET] recv frame id=0x%04X serial=%u body=%d",
-                           msg_id, (unsigned int)serial, body_len);
-            if (g_cb != NULL)
-                g_cb(msg_id, serial, body, body_len);
+
+        last_wait_len = -1;
+        if (g_log_verbose) {
+            notify_log("[NET] recv frame id=0x%04X serial=%u body=%d",
+                       msg_id, (unsigned int)serial, body_len);
+            if (body_len > 0)
+                dump_frame_hex("[NET] recv body", body, body_len);
         }
+        if (g_cb != NULL)
+            g_cb(msg_id, serial, body, body_len);
         memmove(buf, buf + end + 1, (size_t)(*plen - end - 1));
         *plen -= (end + 1);
     }
 }
 
+/* 重新连接平台：无 4G IP 时先重启 quectel-CM */
 static int net_reconnect(void)
 {
     char ip[32] = {0};
@@ -527,9 +630,23 @@ void net_thread(void)
                     net_close();
                 }
             } else {
+                g_last_rx = time(NULL);
                 rx_len += n;
                 rx[rx_len] = '\0';
                 process_rx_buffer(rx, &rx_len);
+            }
+        }
+
+        /* 4G NAT 掉线时对端不会发 FIN，本地 send() 仍成功、socket 看似正常；
+           若长时间收不到平台任何应答（0x8001 等），主动断开重连 */
+        if (!g_local_sim && net_is_online() && g_last_rx > 0) {
+            time_t now = time(NULL);
+            if (now - g_last_rx > RX_TIMEOUT_SEC) {
+                notify_log("[NET] 超过 %d 秒未收到平台任何数据（最后 %ld 秒前），判定链路失效，主动重连",
+                           RX_TIMEOUT_SEC, (long)(now - g_last_rx));
+                net_close();
+                sleep(1);
+                continue;
             }
         }
 
@@ -538,8 +655,11 @@ void net_thread(void)
             time_t now = time(NULL);
             if (last_hb == 0 || now - last_hb >= 30) {
                 int hlen = proto_build_heartbeat(hb, (int)sizeof(hb));
-                if (hlen > 0 && net_send_data(hb, hlen) == hlen)
+                if (hlen > 0 && net_send_data(hb, hlen) == hlen) {
                     last_hb = now;
+                    if (g_log_verbose)
+                        notify_log("[NET] heartbeat 0x0002 sent");
+                }
             }
         } else {
             last_hb = 0;

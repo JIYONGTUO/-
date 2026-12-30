@@ -20,7 +20,10 @@
 #define HEAD_LEN     22
 
 static unsigned short g_serial = 0;
+/* 最近一次成功解析的帧是否来自“无校验”兜底解析（真实平台下发帧） */
+static int g_last_nock = 0;
 
+/* 十进制数转两位 BCD */
 static unsigned char bcd(int v)
 {
     v %= 100;
@@ -28,6 +31,7 @@ static unsigned char bcd(int v)
     return (unsigned char)(((v / 10) << 4) | (v % 10));
 }
 
+/* 大端写 4 字节 */
 static void put_u32(unsigned char *p, unsigned int v)
 {
     p[0] = (unsigned char)((v >> 24) & 0xff);
@@ -36,12 +40,14 @@ static void put_u32(unsigned char *p, unsigned int v)
     p[3] = (unsigned char)(v & 0xff);
 }
 
+/* 大端写 2 字节 */
 static void put_u16(unsigned char *p, unsigned int v)
 {
     p[0] = (unsigned char)((v >> 8) & 0xff);
     p[1] = (unsigned char)(v & 0xff);
 }
 
+/* 大端读 2 字节 */
 static unsigned int rd16(const unsigned char *p)
 {
     return (unsigned int)(((unsigned int)p[0] << 8) | p[1]);
@@ -126,6 +132,7 @@ static int finish_frame(unsigned short msg_id,
     return j;
 }
 
+/* 某年某月的天数（时间减 8 小时跨天用） */
 static int days_in_month(int y, int m)
 {
     static const int dm[] = {31,28,31,30,31,30,31,31,30,31,30,31};
@@ -139,6 +146,7 @@ static int days_in_month(int y, int m)
  * 计算 0x0200 时间字段（UTC BCD6 = YYMMDDhhmmss）
  * 优先级：uppath 回放(北京时间减8h) > GPS UTC 日期/时间 > 系统当前 UTC 时间
  */
+/* 生成 UTC 时间 BCD[6]：uppath 回放 > GPS 时间 > 系统时间 */
 static void make_utc_bcd6(const sensor_t *s, unsigned char bcd6[6])
 {
     int y = 2026, m = 12, d = 26, hh = 0, mm = 0, ss = 0;
@@ -338,5 +346,54 @@ int proto_parse_frame(const unsigned char *frame, int len,
             return -1;
         memcpy(body, raw + 1 + HEAD_LEN, (size_t)blen);
     }
+    g_last_nock = 0;
     return 0;
+}
+
+/*
+ * 兼容解析平台下发的“无校验”命令帧：
+ *   7E | 22B 消息头 | 消息体(body_len) | 7E
+ * 实测真实平台 0x8812/0x8813 下行帧不带 1B 异或校验、也不做 7D 转义，
+ * 帧长恰为 24 + body_len；消息ID 高字节为 0x88（平台命令类）。
+ * 仅在标准解析失败时作为兜底使用，避免误判标准帧。
+ */
+int proto_parse_frame_nock(const unsigned char *frame, int len,
+                           unsigned short *msg_id, unsigned short *serial,
+                           unsigned char *body, int *body_len, int body_cap)
+{
+    unsigned int id, blen;
+    int i;
+
+    if (frame == NULL || len < 24 || len > PROTO_MAX_FRAME)
+        return -1;
+    if (frame[0] != FRAME_HEAD || frame[len - 1] != FRAME_HEAD)
+        return -1;
+
+    id   = ((unsigned int)frame[1] << 8) | frame[2];
+    blen = (((unsigned int)frame[3] & 0x03) << 8) | frame[4];
+    if ((id & 0xFF00u) != 0x8800u)       /* 只接受平台下发命令 0x88xx */
+        return -1;
+    if ((int)(24u + blen) != len)        /* 无校验帧的精确长度 */
+        return -1;
+    if (blen > (unsigned int)body_cap)
+        return -1;
+    /* 帧内若出现 0x7D 转义字节，说明这更可能是被转义过的标准帧残片，不按无校验解析 */
+    for (i = 1; i < len - 1; i++) {
+        if (frame[i] == ESCAPE_FLAG)
+            return -1;
+    }
+
+    if (msg_id)   *msg_id   = (unsigned short)id;
+    if (serial)   *serial   = (unsigned short)rd16(frame + 17);
+    if (body_len) *body_len = (int)blen;
+    if (body != NULL && blen > 0)
+        memcpy(body, frame + 23, (size_t)blen);
+    g_last_nock = 1;
+    return 0;
+}
+
+/* 最近一帧是否由 proto_parse_frame_nock 解析成功（仅 net 线程解析后立即调用有效） */
+int proto_last_frame_nock(void)
+{
+    return g_last_nock;
 }

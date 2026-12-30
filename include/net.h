@@ -21,6 +21,7 @@ void net_set_server(const char *ip, int port);
 int  net_gps_enable(void);
 int  net_send_data(const unsigned char *data, int dlen);
 int  net_is_online(void);
+int  net_last_rx_age(void);   /* 距上次收到平台数据秒数；未连接/未收到返回 -1 */
 int  dial_alarm_phone(const char *number);
 int  hangup_phone(void);
 void net_set_downlink_callback(net_downlink_cb_t cb);

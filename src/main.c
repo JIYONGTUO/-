@@ -18,6 +18,7 @@
 #include <string.h>
 #include <signal.h>
 #include <unistd.h>
+#include <dirent.h>
 #include <pthread.h>
 #include <time.h>
 
@@ -41,6 +42,7 @@
 
 static volatile sig_atomic_t g_running = 1;
 
+/* Ctrl+C/SIGTERM：直接退出 */
 static void on_signal(int sig)
 {
     (void)sig;
@@ -50,6 +52,7 @@ static void on_signal(int sig)
     _exit(0);
 }
 
+/* 状态灯线程入口 */
 static void *thread_led(void *arg)
 {
     (void)arg;
@@ -57,6 +60,7 @@ static void *thread_led(void *arg)
     return NULL;
 }
 
+/* 键盘/数码管线程入口 */
 static void *thread_hmi(void *arg)
 {
     (void)arg;
@@ -64,6 +68,7 @@ static void *thread_hmi(void *arg)
     return NULL;
 }
 
+/* GPS 采集线程入口 */
 static void *thread_gps(void *arg)
 {
     (void)arg;
@@ -71,6 +76,7 @@ static void *thread_gps(void *arg)
     return NULL;
 }
 
+/* 4G/平台通信线程入口 */
 static void *thread_net(void *arg)
 {
     (void)arg;
@@ -174,6 +180,120 @@ static void silence_kernel_console(void)
     }
 }
 
+/* 目标外设节点：被残留实例占用会导致 open 返回 Device or resource busy */
+static int is_target_dev(const char *path)
+{
+    static const char *devs[] = {
+        "/dev/adc", "/dev/beep", "/dev/dc_motor", "/dev/relay",
+        "/dev/led", "/dev/zlg72128-0"
+    };
+    int i;
+
+    for (i = 0; i < (int)(sizeof(devs) / sizeof(devs[0])); i++) {
+        if (strcmp(path, devs[i]) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+/* 检查 pid 是否打开了上述任一外设节点，命中则把节点路径写入 hit */
+static int pid_holds_target_dev(int pid, char *hit, size_t hit_sz)
+{
+    char dir[64], path[128], link[256];
+    DIR *d;
+    struct dirent *de;
+    int found = 0;
+
+    snprintf(dir, sizeof(dir), "/proc/%d/fd", pid);
+    d = opendir(dir);
+    if (!d)
+        return 0;
+    while ((de = readdir(d)) != NULL) {
+        ssize_t n;
+        if (de->d_name[0] == '.')
+            continue;
+        snprintf(path, sizeof(path), "%s/%s", dir, de->d_name);
+        n = readlink(path, link, sizeof(link) - 1);
+        if (n <= 0)
+            continue;
+        link[n] = '\0';
+        if (is_target_dev(link)) {
+            snprintf(hit, hit_sz, "%s", link);
+            found = 1;
+            break;
+        }
+    }
+    closedir(d);
+    return found;
+}
+
+/*
+ * 结束占用外设节点的残留实例（除自身外）。
+ * 调用时机：程序启动时（防止多实例导致 EBUSY）与 quit/exit 退出时（自动清理残留）。
+ */
+static void kill_stale_holders(const char *reason)
+{
+    DIR *pd = opendir("/proc");
+    struct dirent *pe;
+    int self = (int)getpid();
+    int killed = 0;
+
+    if (!pd) {
+        printf("[清理] %s：无法读取 /proc\n", reason);
+        fflush(stdout);
+        return;
+    }
+    while ((pe = readdir(pd)) != NULL) {
+        int pid;
+        char hit[64] = {0};
+        char comm[64] = {0};
+        char path[128];
+        FILE *fp;
+
+        if (pe->d_name[0] < '0' || pe->d_name[0] > '9')
+            continue;
+        pid = atoi(pe->d_name);
+        if (pid == self)
+            continue;
+        if (!pid_holds_target_dev(pid, hit, sizeof(hit)))
+            continue;
+
+        snprintf(path, sizeof(path), "/proc/%d/comm", pid);
+        fp = fopen(path, "r");
+        if (fp) {
+            if (fgets(comm, sizeof(comm), fp) != NULL) {
+                char *nl = strchr(comm, '\n');
+                if (nl) *nl = '\0';
+            }
+            fclose(fp);
+        }
+        if (pid <= 1) {
+            printf("[清理] 警告：PID %d (%s) 占用 %s，无法结束，请重启板子\n",
+                   pid, comm[0] ? comm : "?", hit);
+            fflush(stdout);
+            continue;
+        }
+        if (kill(pid, SIGKILL) == 0) {
+            printf("[清理] %s：结束占用 %s 的残留进程 PID=%d (%s)\n",
+                   reason, hit, pid, comm[0] ? comm : "?");
+            killed++;
+        } else {
+            printf("[清理] %s：结束 PID=%d (%s) 失败\n", reason, pid,
+                   comm[0] ? comm : "?");
+        }
+        fflush(stdout);
+    }
+    closedir(pd);
+    if (killed > 0) {
+        usleep(200000);   /* 等内核释放设备节点 */
+        printf("[清理] 共结束 %d 个残留实例\n", killed);
+    } else {
+        printf("[清理] %s：未发现占用外设节点的残留实例\n", reason);
+    }
+    fflush(stdout);
+}
+
+/* 程序入口：解析参数→初始化→起子线程→主线程等命令 */
 int main(int argc, char **argv)
 {
     const char *ip = DEFAULT_PLATFORM_IP;
@@ -209,6 +329,8 @@ int main(int argc, char **argv)
            ip, port, TERMINAL_ID_STR, local_sim ? "local 模拟平台" : "真实平台");
     printf(" 采集 / 报警联动 / 数码管 / 4G GPS 7E 上报\n");
     printf("==============================================\n");
+
+    kill_stale_holders("启动自检");
 
     alarm_state_init();
 
@@ -256,6 +378,7 @@ int main(int argc, char **argv)
     buzzer_set(0);
     fan_set(0);
     gps_dev_close();
+    kill_stale_holders("退出清理");
     printf("[MAIN] 已退出\n");
     return 0;
 }

@@ -30,12 +30,14 @@ static int g_cli_fd = -1;
 static unsigned short g_serial = 0x0100;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* 大端写 2 字节 */
 static void put_u16(unsigned char *p, unsigned int v)
 {
     p[0] = (unsigned char)((v >> 8) & 0xff);
     p[1] = (unsigned char)(v & 0xff);
 }
 
+/* 把终端号字符串转 6 字节 BCD */
 static int terminal_bcd(unsigned char out[6])
 {
     const char *s = TERMINAL_PHONE_STR;
@@ -102,6 +104,7 @@ static int build_frame(unsigned short msg_id, const unsigned char *body,
     return j;
 }
 
+/* 向已接入的终端发一帧下行消息 */
 int sim_platform_send(unsigned short msg_id, const unsigned char *body, int body_len)
 {
     unsigned char frame[PROTO_MAX_FRAME];
@@ -120,6 +123,7 @@ int sim_platform_send(unsigned short msg_id, const unsigned char *body, int body
     return (n == len) ? 0 : -1;
 }
 
+/* 终端是否已接入模拟平台 */
 int sim_platform_connected(void)
 {
     int on;
@@ -200,6 +204,7 @@ static void sim_rx_loop(int fd)
     }
 }
 
+/* 模拟平台线程：accept 终端并循环收帧 */
 static void *sim_thread_main(void *arg)
 {
     (void)arg;
@@ -223,6 +228,7 @@ static void *sim_thread_main(void *arg)
     return NULL;
 }
 
+/* 在 127.0.0.1:port 启动模拟平台服务端 */
 int sim_platform_start(int port)
 {
     struct sockaddr_in addr;
@@ -258,6 +264,7 @@ int sim_platform_start(int port)
     return 0;
 }
 
+/* 关闭模拟平台服务端与客户端连接 */
 void sim_platform_stop(void)
 {
     pthread_mutex_lock(&g_lock);

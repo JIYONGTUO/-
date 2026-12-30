@@ -227,6 +227,7 @@ int sensors_read_all(sensor_t *out)
     return (ok > 0) ? 0 : -1;
 }
 
+/* 取传感器快照 */
 void sensors_get_snapshot(sensor_t *out)
 {
     if (out == NULL)
@@ -237,6 +238,7 @@ void sensors_get_snapshot(sensor_t *out)
     pthread_mutex_unlock(&g_lock);
 }
 
+/* GPS 线程写入定位/时间 */
 void sensors_set_gnss(double lat, double lon, int gps_ok,
                       double alt, double speed, int course,
                       long utc_date_yymmdd, double utc_time_hhmmss)
@@ -253,6 +255,7 @@ void sensors_set_gnss(double lat, double lon, int gps_ok,
     pthread_mutex_unlock(&g_lock);
 }
 
+/* 更新定位经纬度与有效标志 */
 void sensors_set_gps(double lat, double lon, int gps_ok)
 {
     pthread_mutex_lock(&g_lock);
@@ -262,6 +265,7 @@ void sensors_set_gps(double lat, double lon, int gps_ok)
     pthread_mutex_unlock(&g_lock);
 }
 
+/* 更新网络在线标志 */
 void sensors_set_net(int net_ok)
 {
     pthread_mutex_lock(&g_lock);

@@ -22,7 +22,7 @@
 #include "gps_task.h"
 #include "sim_platform.h"
 
-#define DEFAULT_UPPATH_FILE  "museum_to_cugb.txt"
+#define DEFAULT_UPPATH_FILE  "museum_mid.txt"
 
 static int g_quit = 0;
 
@@ -52,6 +52,7 @@ static int  g_job_pending = 0;
 static int  g_job_running = 0;
 static char g_job_file[512];
 
+/* 状态灯模式转中文名 */
 static const char *led_mode_name(led_mode_t mode)
 {
     switch (mode) {
@@ -63,6 +64,7 @@ static const char *led_mode_name(led_mode_t mode)
     }
 }
 
+/* 打印 help 命令帮助 */
 static void print_help(void)
 {
     printf("\n========== 可用命令 ==========\n");
@@ -83,6 +85,7 @@ static void print_help(void)
     printf("==============================\n\n");
 }
 
+/* 打印 info：传感器、GPS、网络、报警、风扇等当前状态 */
 static void print_info(void)
 {
     sensor_t s;
@@ -105,9 +108,15 @@ static void print_info(void)
            s.temp, low / 100.0, up / 100.0);
     printf("GPS状态：     %s（纬度=%.6f 经度=%.6f 海拔=%.1fm）\n",
            s.gps_ok ? "已定位" : "未定位", s.lat, s.lon, s.alt);
-    printf("网络状态：    %s（平台 %s）\n",
-           (s.net_ok || net_is_online()) ? "在线" : "离线",
-           net_is_online() ? "已连接" : "未连接");
+    {
+        int age = net_last_rx_age();
+        if (net_is_online() && age >= 0)
+            printf("网络状态：    在线（平台 已连接，最后收到平台数据 %d 秒前）\n", age);
+        else
+            printf("网络状态：    %s（平台 %s）\n",
+                   (s.net_ok || net_is_online()) ? "在线" : "离线",
+                   net_is_online() ? "已连接" : "未连接");
+    }
     printf("报警状态：    %s\n", st.alarm_active ? "报警中" : "正常");
     printf("报警标志：    0x%08x   状态位：0x%08x\n", st.alarm_flags, st.status_flags);
     printf("风扇：        %s    蜂鸣器：%s\n",
@@ -119,6 +128,7 @@ static void print_info(void)
 }
 
 #ifdef __linux__
+/* 在程序所在目录（/team/）打开文件 */
 static FILE *open_from_exe_dir(const char *filename, char *fullpath, int fullsz)
 {
     char exe[1024];
@@ -136,6 +146,7 @@ static FILE *open_from_exe_dir(const char *filename, char *fullpath, int fullsz)
 }
 #endif
 
+/* 查找并打开路径文件：绝对/相对路径、程序目录、当前目录 */
 static FILE *open_path_file(const char *filename, char *fullpath, int fullsz)
 {
     FILE *fp;
@@ -247,6 +258,7 @@ static int handle_uppath(const char *filename)
     return 0;
 }
 
+/* uppath 上传线程：等待任务并逐行发送 */
 static void *upload_thread_main(void *arg)
 {
     (void)arg;
@@ -279,6 +291,7 @@ static void *upload_thread_main(void *arg)
     return NULL;
 }
 
+/* 提交一个 uppath 任务（同一时间只允许一个） */
 static int cmd_upload_start(const char *filename)
 {
     pthread_mutex_lock(&g_job_mtx);
@@ -308,6 +321,7 @@ static int cmd_upload_start(const char *filename)
     return 0;
 }
 
+/* 启动 uppath 上传线程 */
 int cmd_init(void)
 {
     int ret = 0;
@@ -324,6 +338,7 @@ int cmd_init(void)
     return ret;
 }
 
+/* 停止上传线程并等待退出 */
 void cmd_shutdown(void)
 {
     pthread_t tid;
@@ -340,6 +355,7 @@ void cmd_shutdown(void)
     if (started) pthread_join(tid, NULL);
 }
 
+/* 是否有 uppath 任务在跑（app 线程据此暂停周期上报） */
 int cmd_is_uploading(void)
 {
     int busy;
@@ -349,6 +365,7 @@ int cmd_is_uploading(void)
     return busy;
 }
 
+/* 打印 sim 子命令帮助 */
 static void print_sim_help(void)
 {
     printf("\n========== 内置模拟平台（C 实现，local 模式）==========\n");
@@ -360,6 +377,7 @@ static void print_sim_help(void)
     printf("====================================================\n\n");
 }
 
+/* 判断字符串是否全为数字 */
 static int all_digits(const char *s)
 {
     if (s == NULL || *s == '\0')
@@ -372,6 +390,7 @@ static int all_digits(const char *s)
     return 1;
 }
 
+/* 处理 sim 子命令：组下行帧交给内置模拟平台 */
 static int handle_sim(const char *arg)
 {
     char sub[32] = {0}, a1[32] = {0}, a2[32] = {0};
@@ -466,6 +485,7 @@ static int handle_sim(const char *arg)
     return 0;
 }
 
+/* 解析并执行一行命令，返回 0 成功 */
 int cmd_handle_line(char *line)
 {
     char *p, *cmd, *arg;
@@ -529,6 +549,7 @@ int cmd_handle_line(char *line)
     return -1;
 }
 
+/* 主线程命令循环：读 stdin，直到 quit/exit 或 EOF */
 void cmd_loop(void)
 {
     char line[512];

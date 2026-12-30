@@ -13,10 +13,10 @@
 
 #include "common.h"
 
-int  cmd_init(void);
-void cmd_shutdown(void);
-void cmd_loop(void);
-int  cmd_handle_line(char *line);
+int  cmd_init(void);           /* 启动 uppath 上传线程 */
+void cmd_shutdown(void);       /* 停止上传线程 */
+void cmd_loop(void);           /* 主线程命令循环 */
+int  cmd_handle_line(char *line);  /* 执行一行命令 */
 int  cmd_is_uploading(void);   /* 1=uppath 回放中，app 线程暂停周期上报以免打断历史轨迹 */
 
 #endif /* SAFETY_CMD_H */

@@ -67,6 +67,7 @@ static volatile int g_fan_on  = 0;
 
 /* ---------------- 初始化 ---------------- */
 
+/* 初始化蜂鸣器/风扇设备，打开失败返回 -1 */
 int alarm_output_init(void)
 {
     int ret = 0;
@@ -110,6 +111,7 @@ int alarm_output_init(void)
 
 /* ---------------- 蜂鸣器 ---------------- */
 
+/* 控制蜂鸣器：开=设音调并鸣叫，关=停 */
 void buzzer_set(int on)
 {
     int want = on ? 1 : 0;
@@ -133,6 +135,7 @@ void buzzer_set(int on)
     printf("[alarm_output] 蜂鸣器 %s\n", want ? "响" : "停");
 }
 
+/* 返回蜂鸣器当前状态 */
 int buzzer_is_on(void)
 {
     return g_beep_on;
@@ -140,6 +143,7 @@ int buzzer_is_on(void)
 
 /* ---------------- 风扇（L9110 直流电机） ---------------- */
 
+/* 控制风扇/继电器：开=使能+转速+方向，关=停 */
 void fan_set(int on)
 {
     int want = on ? 1 : 0;
@@ -171,6 +175,7 @@ void fan_set(int on)
     printf("[alarm_output] 风扇 %s\n", want ? "开（通风）" : "关");
 }
 
+/* 返回风扇当前状态 */
 int fan_is_on(void)
 {
     return g_fan_on;

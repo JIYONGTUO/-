@@ -68,6 +68,7 @@ static int g_seg_fd = -1;
 static int g_inited = 0;
 static long long g_last_key_ms = 0;
 
+/* 当前毫秒时间戳 */
 static long long now_ms(void)
 {
     struct timeval tv;
@@ -105,6 +106,7 @@ static int find_zlg_keypad(char *path, size_t path_len)
     return -1;
 }
 
+/* 打开按键(event)与数码管设备 */
 int hmi_init(void)
 {
     char path[64];
@@ -164,6 +166,7 @@ static unsigned char seg_code(char c)
  * 把最多 8 位字符转成 8 字节段码并写数码管。
  * '.' 不占独立位，而是把前一位段码或上 0x80 小数点；剩余位补空白。
  */
+/* 把最多 8 位字符显示到数码管 */
 static void zlg72128_display_text(const char *text)
 {
     unsigned char segs[8];
@@ -192,11 +195,13 @@ static void zlg72128_display_text(const char *text)
         ioctl(g_seg_fd, ZLG72128_DISP_NUM, segs[i]);
 }
 
+/* 重置 10 秒无按键计时 */
 void hmi_reset_idle_timer(void)
 {
     g_last_key_ms = now_ms();
 }
 
+/* 数码管显示一项并（可选）控制台打印类型和值 */
 void hmi_show_item(hmi_item_t item, int force_console)
 {
     sensor_t s;
@@ -287,6 +292,7 @@ void hmi_show_item(hmi_item_t item, int force_console)
     }
 }
 
+/* 处理一次按键：数字键直选、* 前翻、# 后翻 */
 static void handle_key(unsigned int code, int *cur, int *auto_mode,
                        long long *last_key_ms, long long *last_refresh_ms,
                        long long *last_event_ms, unsigned int *last_code)
@@ -323,6 +329,7 @@ static void handle_key(unsigned int code, int *cur, int *auto_mode,
     }
 }
 
+/* 键盘扫描线程：按键处理 + 10 秒自动轮播（3 秒一项） */
 void hmi_key_scan_thread(void)
 {
     int cur = HMI_ITEM_FLAME;

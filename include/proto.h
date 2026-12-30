@@ -53,4 +53,17 @@ int proto_parse_frame(const unsigned char *frame, int len,
                       unsigned short *msg_id, unsigned short *serial,
                       unsigned char *body, int *body_len, int body_cap);
 
+/*
+ * 兼容解析平台下发的“无校验”命令帧（实测平台 0x8811~0x8819 下行如此）：
+ *   7E | 22B 消息头 | 消息体(body_len) | 7E   （无 1B 校验、无 7D 转义）
+ * 判据：消息ID 高字节必须为 0x88，且帧长 == 24 + body_len。
+ * 返回：0 成功；-1 不匹配。
+ */
+int proto_parse_frame_nock(const unsigned char *frame, int len,
+                           unsigned short *msg_id, unsigned short *serial,
+                           unsigned char *body, int *body_len, int body_cap);
+
+/* 最近一次成功解析是否走了无校验兜底（真实平台下发帧）；标准帧返回 0 */
+int proto_last_frame_nock(void);
+
 #endif /* SAFETY_PROTO_H */

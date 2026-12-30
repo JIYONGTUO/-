@@ -31,6 +31,7 @@ static char g_disp[512];
 static int g_disp_ok = 0;
 static int g_wait_reported = 0;
 
+/* 打开 /dev/ttyUSB1 并设为 115200 8N1 */
 int gps_dev_init(void)
 {
     struct termios opt;
@@ -57,11 +58,13 @@ int gps_dev_init(void)
     return g_gps_fd;
 }
 
+/* 返回 GPS 串口句柄 */
 int gps_dev_fd(void)
 {
     return g_gps_fd;
 }
 
+/* 关闭 GPS 串口 */
 void gps_dev_close(void)
 {
     if (g_gps_fd >= 0) {
@@ -70,6 +73,7 @@ void gps_dev_close(void)
     }
 }
 
+/* 从缓冲中取出一条以 tag 开头的 NMEA 语句 */
 static int extract_sentence(const char *src, const char *tag, char *out, int maxlen)
 {
     const char *p = strstr(src, tag);
@@ -83,6 +87,7 @@ static int extract_sentence(const char *src, const char *tag, char *out, int max
     return (i > 0) ? 0 : -1;
 }
 
+/* 按逗号拆分 NMEA 字段 */
 static int split_fields(char *sentence, char fields[][32], int maxfields)
 {
     int n = 0, k = 0;
@@ -106,6 +111,7 @@ static int split_fields(char *sentence, char fields[][32], int maxfields)
     return n;
 }
 
+/* NMEA 的 ddmm.mmmm 转十进制经纬度 */
 static double ddmm_to_deg(const char *s)
 {
     double v = atof(s);
